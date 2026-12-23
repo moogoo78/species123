@@ -255,7 +255,8 @@ def create_app():
     def ext_links(t, xrefs, inat_id, w):
         # the Wikidata item itself: found by TaiCOL id or by name; the ids it holds: from Wikidata, or Wikidata via a name match
         x = {src: [(i, ('taicol_id' if via == 'taicol_id' else 'name') if src == 'wikidata'
-                    else via if src == 'nc' else ('wikidata' if via == 'taicol_id' else 'wikidata_name')) for i, via in ids]
+                    else via if src == 'nc' or via.startswith('ebird_')
+                    else ('wikidata' if via == 'taicol_id' else 'wikidata_name')) for i, via in ids]
              for src, ids in xrefs.items()}
         if 'gbif' in x:
             x.pop('gbif_legacy', None)

@@ -2,13 +2,14 @@
 
     python scripts/import_taicol.py fetch     # page api.taicol.tw/v2/taxon into data/raw/ (resumable)
     python scripts/import_taicol.py wikidata  # refresh data/raw/wikidata.json (GBIF / iNaturalist / eBird / xeno-canto ids)
+    python scripts/import_taicol.py ebird     # refresh data/raw/ebird_taxonomy.csv (eBird codes for birds Wikidata lacks)
     python scripts/import_taicol.py build     # build data/species123.sqlite from data/raw/ (+ data/raw/wcvp.json, see import_wcvp.py,
                                               #   and data/nc/nc_plant_checklist.csv, the Nature Campus plant index)
     python scripts/import_taicol.py           # fetch + build
 
 The API caps pages at 300 rows, so a full fetch is ~460 requests. Pages already
 on disk are skipped; delete data/raw/ to force a fresh download. fetch also gets
-the Wikidata cross-references when data/raw/wikidata.json is missing.
+the Wikidata cross-references and the eBird taxonomy when they are missing.
 """
 import csv
 import json
@@ -38,6 +39,10 @@ DB = DATA / 'species123.sqlite'
 # 自然攝影中心 (Nature Campus) plant index: one photo post per name, now served by the read-only archive
 NC_CHECKLIST = DATA / 'nc' / 'nc_plant_checklist.csv'
 NC_BBS = re.compile(r'^https?://nc\.(?:naturedb\.org|biodiv\.tw)/bbs/')
+# eBird/Clements taxonomy (no API key needed): species and subspecies-group codes, matched by name in build
+EBIRD_TAXONOMY = 'https://api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv'
+# TaiCOL rank -> eBird category; issf = identifiable subspecies (group). Both have an ebird.org/species page.
+EBIRD_CATEGORIES = {'Species': 'species', 'Subspecies': 'issf'}
 
 # Ranks counted in taxon_rank_count (node stat tiles) and used for sorting.
 MAJOR_RANKS = ['Kingdom', 'Phylum', 'Class', 'Order', 'Family', 'Genus', 'Species']
@@ -155,6 +160,20 @@ def fetch():
     (RAW / 'fetched_at.txt').write_text(datetime.now(timezone.utc).isoformat(timespec='seconds'))
     if not (RAW / 'wikidata.json').exists():
         fetch_wikidata()
+    if not (RAW / 'ebird_taxonomy.csv').exists():
+        fetch_ebird()
+
+
+def fetch_ebird():
+    req = urllib.request.Request(EBIRD_TAXONOMY, headers={'User-Agent': UA})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        data = resp.read()
+    if not data.startswith(b'SCIENTIFIC_NAME,'):
+        raise RuntimeError(f'unexpected eBird taxonomy: {data[:80]!r}')
+    tmp = RAW / 'ebird_taxonomy.part'
+    tmp.write_bytes(data)
+    tmp.replace(RAW / 'ebird_taxonomy.csv')
+    print(f'ebird: {data.count(b"\n") - 1} taxonomy rows', flush=True)
 
 
 def sparql(query, tries=5):
@@ -281,6 +300,33 @@ def nc_xrefs(rows):
     return sorted(out)
 
 
+def ebird_xrefs(rows, have):
+    """(taxon_id, 'ebird', species code, via) for TaiCOL birds (Aves) Wikidata gave no eBird code ('have'):
+    an eBird species / subspecies group with the TaiCOL accepted name ('ebird_name'), or else, for species,
+    an eBird species named by one of its synonyms ('ebird_synonym'; TaiCOL subspecies list binomial synonyms,
+    so these are left out). A name matching more than one eBird code is skipped."""
+    path = RAW / 'ebird_taxonomy.csv'
+    if not path.exists():
+        return []
+    codes = defaultdict(set)  # (category, name) -> codes
+    with open(path, encoding='utf-8-sig') as f:
+        for r in csv.DictReader(f):
+            codes[r['CATEGORY'], r['SCIENTIFIC_NAME']].add(r['SPECIES_CODE'])
+    out = []
+    for tid, t in rows.items():
+        cat = EBIRD_CATEGORIES.get(t['rank'])
+        if not cat or tid in have or not any(h['simple_name'] == 'Aves' for h in t.get('higher_taxa') or []):
+            continue
+        found, via = codes.get((cat, t['simple_name'])), 'ebird_name'
+        if not found and cat == 'species':
+            found = {c for s in (t.get('synonyms') or '').split(',') if s.strip() for c in codes.get((cat, s.strip()), ())}
+            via = 'ebird_synonym'
+        if found and len(found) == 1:
+            out.append((tid, 'ebird', next(iter(found)), via))
+    print(f'ebird: {len(out)} more taxa from the eBird taxonomy', flush=True)
+    return out
+
+
 def build():
     pages = sorted(RAW.glob('taxon-*.json'))
     if not pages:
@@ -354,6 +400,8 @@ def build():
     # rows from before name matching have no via: they all came from the TaiCOL id
     con.executemany('INSERT INTO xref VALUES (?,?,?,?)', ((*r[:3], r[3] if len(r) > 3 else 'taicol_id') for r in wd['rows'] if r[0] in rows))
     con.executemany('INSERT OR IGNORE INTO xref VALUES (?,?,?,?)', nc_xrefs(rows))
+    have = {r[0] for r in con.execute("SELECT DISTINCT taxon_id FROM xref WHERE source = 'ebird'")}
+    con.executemany('INSERT OR IGNORE INTO xref VALUES (?,?,?,?)', ebird_xrefs(rows, have))
     wcvp = json.loads((RAW / 'wcvp.json').read_text()) if (RAW / 'wcvp.json').exists() else {'rows': []}
     wcvp_rows = [w for w in wcvp['rows'] if w['taxon_id'] in rows]
     con.executemany('INSERT INTO wcvp VALUES (?,?,?,?,?,?,?,?,?,?)', (
@@ -381,5 +429,7 @@ if __name__ == '__main__':
         fetch()
     if cmd == 'wikidata':
         fetch_wikidata()
+    if cmd == 'ebird':
+        fetch_ebird()
     if cmd in ('build', 'all'):
         build()

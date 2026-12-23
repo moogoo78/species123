@@ -10,7 +10,7 @@
 - Flask + Jinja（伺服器端渲染），中文為主、可切換英文（`?lang=en`）
 - SQLite 唯讀資料庫 `data/species123.sqlite`，由匯入程式從 TaiCOL API 建立
 - [TBIA 生物多樣性資料庫共通查詢系統](https://tbiadata.tw/)的出現紀錄連結直接以 TaiCOL ID 查詢；物種頁的「標本」分頁以 [TBIA API](https://tbiadata.tw/zh-hant/api/doc)（`isCollection=true&hasMedia=image`）取得有影像的自然史典藏，臺灣典藏單位優先、最多 24 筆，快取於 `data/cache.sqlite`（30 天）
-- 外部連結（GBIF、iNaturalist、eBird、xeno-canto、Wikidata）來自 [Wikidata](https://www.wikidata.org/)：以 TaiCOL ID（P12218）一次查詢取得；沒有 TaiCOL ID 的屬以下分類群，改以學名（P225）找 Wikidata 項目，須學名、階層（P105）與所屬科皆相同、項目本身沒有 TaiCOL ID，且只有一個符合，存於 `data/raw/wikidata.json`，`import_taicol.py wikidata` 可單獨更新。Wikidata 沒有的 GBIF、iNaturalist 連結，於物種頁以學名比對補上（須與 TaiCOL 有效名完全相同且同界），結果快取於 `data/cache.sqlite`；每個連結都標示依據（Wikidata／學名比對）
+- 外部連結（GBIF、iNaturalist、eBird、xeno-canto、Wikidata）來自 [Wikidata](https://www.wikidata.org/)：以 TaiCOL ID（P12218）一次查詢取得；沒有 TaiCOL ID 的屬以下分類群，改以學名（P225）找 Wikidata 項目，須學名、階層（P105）與所屬科皆相同、項目本身沒有 TaiCOL ID，且只有一個符合，存於 `data/raw/wikidata.json`，`import_taicol.py wikidata` 可單獨更新。Wikidata 沒有的 GBIF、iNaturalist 連結，於物種頁以學名比對補上（須與 TaiCOL 有效名完全相同且同界），結果快取於 `data/cache.sqlite`；每個連結都標示依據（Wikidata／學名比對）。Wikidata 沒有 eBird 代碼的鳥類（綱 Aves），於 `build` 時以 [eBird 分類表](https://api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv)（`data/raw/ebird_taxonomy.csv`，`import_taicol.py ebird` 可單獨更新）的種與可辨識亞種群（issf）比對 TaiCOL 有效名，對不到再比對異名，只取唯一符合者
 - 物種描述取自[維基百科](https://www.wikipedia.org/)（CC BY-SA 4.0）：經由該物種的 Wikidata 項目找到中文（臺灣正體）或英文條目，依頁面語言優先，取條目摘要，於物種頁瀏覽時抓取並快取 30 天；亞種、變種、品型沒有自己的條目時，改用所屬物種的條目並註明；沒有 Wikidata 項目的物種不顯示描述
 - 維管束植物的生活型、氣候帶、全球分布範圍、分布地圖與 POWO／IPNI 連結取自 [WCVP 世界維管束植物名錄](https://powo.science.kew.org/about-wcvp)（Kew）：`scripts/import_wcvp.py` 讀 `data/wcvp/`（WCVP 下載的 `wcvp_names.csv`、`wcvp_distribution.csv`，加上 `scripts/match_wcvp.py` 以 [gnparser](https://github.com/gnames/gnparser) 標準化學名後產生的 TaiCOL→WCVP 對應表 `taicol-wcvp-mapping.csv`），產生 `data/raw/wcvp.json`，`build` 時載入；對應到 WCVP 異名者採其接受名並於物種頁註明。地圖底圖 `app/static/wgsrpd-l3.svg` 由 `scripts/build_wgsrpd_svg.py` 從 [WGSRPD](https://github.com/tdwg/wgsrpd) 第三級 GeoJSON 產生
 - 植物連到[自然攝影中心典藏版](https://nc-archive.naturedb.org/)植物索引（小圖連大圖）的照片文章：`data/nc/nc_plant_checklist.csv`（從論壇備份整理的索引）於 `build` 時以學名對應 TaiCOL 植物有效名，對不到再比對 TaiCOL 異名，存於 `xref`（`source='nc'`）；原 `nc.naturedb.org/bbs/` 網址改連 `nc-archive.naturedb.org/bbs/`，由典藏版轉址到對應文章
@@ -31,6 +31,7 @@ docker compose build
 # 1. 匯入 TaiCOL（約 460 次 API 請求、20–30 分鐘；中斷後重跑會從斷點繼續）
 docker compose run --rm app python scripts/import_taicol.py          # fetch + build
 docker compose run --rm app python scripts/import_taicol.py build    # 只用 data/raw/ 重建資料庫
+docker compose run --rm app python scripts/import_taicol.py ebird    # 更新 eBird 分類表（data/raw/ebird_taxonomy.csv）
 
 # 1b. WCVP（維管束植物）：WCVP 下載檔放 data/wcvp/，對應學名後匯入，再 build
 docker compose run --rm app python scripts/match_wcvp.py names       # 待解析的學名清單
