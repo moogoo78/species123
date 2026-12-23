@@ -205,8 +205,18 @@
   if (maps.length) {
     fetch(maps[0].dataset.rangeMap)
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
-      .then(function (svg) { maps.forEach(function (el) { paintRange(el, svg); }); })
+      .then(function (svg) { maps.forEach(function (el) { whenShown(el, function () { paintRange(el, svg); }); }); })
       .catch(function () { maps.forEach(function (el) { el.hidden = true; }); });
+  }
+  // getBBox and clientWidth are 0 inside a hidden tab or layout, so wait until the element has a size
+  function whenShown(el, fn) {
+    if (el.clientWidth || !window.ResizeObserver) { fn(); return; }
+    var ro = new ResizeObserver(function () {
+      if (!el.clientWidth) return;
+      ro.disconnect();
+      fn();
+    });
+    ro.observe(el);
   }
   function paintRange(el, svg) {
     var range = JSON.parse(el.dataset.range || '{}');
